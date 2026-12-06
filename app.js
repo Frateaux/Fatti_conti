@@ -625,6 +625,11 @@ function sbloccaApp() {
 
 const nav = { tab: 'ritiri', stack: [], filtroForn: '' };
 let selMerce = null;
+let mostraTutteMerci = false;
+
+function merciPerFornitore(fornitoreId) {
+  return S.merci.filter(m => !m.fornitoriIds?.length || m.fornitoriIds.includes(fornitoreId));
+}
 
 function setTitle(t) { $('#title').textContent = t; }
 
@@ -637,8 +642,10 @@ function apri(tipo, id) {
 
 function apriRitiro(id) {
   const r = getRitiro(id);
+  mostraTutteMerci = false;
   const last = r.pesate[r.pesate.length - 1];
-  selMerce = last ? last.merceId : (S.merci[0]?.id || null);
+  const disp = merciPerFornitore(r.fornitoreId);
+  selMerce = (last && disp.some(m => m.id === last.merceId)) ? last.merceId : (disp[0]?.id || S.merci[0]?.id || null);
   apri('ritiro', id);
 }
 
@@ -782,7 +789,11 @@ function viewRitiro(v, r) {
   const g = r.generaleId ? getGenerale(r.generaleId) : null;
   const saldata = g && g.chiusa;
   setTitle(`Pro forma ${r.numero}/${r.anno}`);
-  if (!getMerce(selMerce)) selMerce = S.merci[0]?.id || null;
+  const merciFiltrate = merciPerFornitore(r.fornitoreId);
+  const listaChips = (mostraTutteMerci || !merciFiltrate.length) ? S.merci : merciFiltrate;
+  if (!getMerce(selMerce) || !listaChips.some(m => m.id === selMerce)) {
+    selMerce = listaChips[0]?.id || null;
+  }
 
   let h = '';
   if (g) {
@@ -810,9 +821,14 @@ function viewRitiro(v, r) {
   if (!r.chiuso) {
     h += `<div class="card">
       <h3>Aggiungi collo</h3>
+      ${!merciFiltrate.length && S.merci.length ? `<p class="muted" style="margin-bottom:.4rem">Nessun articolo associato a questo fornitore: mostro tutte le merci.</p>` : ''}
       <div class="chips">
-        ${S.merci.map(m => `<button class="chip ${m.id === selMerce ? 'active' : ''}" data-merce="${m.id}">${esc(m.nome)}</button>`).join('')}
+        ${listaChips.map(m => `<button class="chip ${m.id === selMerce ? 'active' : ''}" data-merce="${m.id}">${esc(m.nome)}</button>`).join('')}
       </div>
+      ${merciFiltrate.length && merciFiltrate.length < S.merci.length ? `
+        <div style="margin-bottom:.5rem">
+          <button type="button" class="btn small" id="btnToggleTutteMerci">${mostraTutteMerci ? 'Mostra solo articoli del fornitore' : `Mostra tutte le merci (${S.merci.length})`}</button>
+        </div>` : ''}
       <form id="fPeso" class="weigh-row" autocomplete="off">
         <input id="peso" inputmode="decimal" placeholder="0,00" aria-label="Peso in kg">
         <span class="unit">kg</span>
@@ -924,6 +940,10 @@ function viewRitiro(v, r) {
     $$('.chip', v).forEach(x => x.classList.toggle('active', x === ch));
     $('#peso').focus();
   }));
+  $('#btnToggleTutteMerci')?.addEventListener('click', () => {
+    mostraTutteMerci = !mostraTutteMerci;
+    render();
+  });
 
   $('#fPeso')?.addEventListener('submit', e => {
     e.preventDefault();
@@ -1842,10 +1862,12 @@ function viewMerci(v) {
   if (!S.merci.length) h += `<div class="empty">Nessuna merce.<br>Tocca <b>+</b> per aggiungere un formaggio con il suo prezzo al kg.</div>`;
   h += [...S.merci].sort((a, b) => a.nome.localeCompare(b.nome)).map(m => {
     const prec = (m.storico || []).length > 1 ? m.storico[m.storico.length - 2] : null;
+    const fornNomi = (m.fornitoriIds || []).map(id => S.fornitori.find(f => f.id === id)?.nome).filter(Boolean);
     return `<div class="list-item" data-id="${m.id}">
       <div class="main"><div class="title">${esc(m.nome)}</div>
         <div class="sub">${m.storico?.length ? 'dal ' + fmtDate(m.storico[m.storico.length - 1].dal) : ''}
-        ${prec ? ` · prima ${fmtEur(prec.prezzo)}` : ''}</div></div>
+        ${prec ? ` · prima ${fmtEur(prec.prezzo)}` : ''}
+        ${fornNomi.length ? ` · Fornitori: ${esc(fornNomi.join(', '))}` : ' · Tutti i fornitori'}</div></div>
       <div class="right">${fmtEur(m.prezzo)}/kg</div>
     </div>`;
   }).join('');
@@ -1857,21 +1879,35 @@ function viewMerci(v) {
 
 function formMerce(m) {
   const storico = (m?.storico || []).slice().reverse();
+  const fornAss = new Set(m?.fornitoriIds || []);
   dialogForm(`<h2>${m ? 'Modifica merce' : 'Nuova merce'}</h2>
     <label>Nome</label>
     <input name="nome" value="${esc(m?.nome)}" required placeholder="es. Pecorino Romano">
     <label>Prezzo al kg (€)</label>
     <input name="prezzo" inputmode="decimal" value="${m ? m.prezzo.toLocaleString('it-IT', { minimumFractionDigits: 2 }) : ''}" required placeholder="0,00">
+    ${S.fornitori.length ? `
+      <label style="margin-top:.6rem">Fornitori associati <span class="muted" style="font-weight:normal">(lascia vuoto per tutti)</span></label>
+      <div style="max-height:150px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:.4rem .6rem;margin-bottom:.4rem">
+        ${[...S.fornitori].sort((a, b) => a.nome.localeCompare(b.nome)).map(f => `
+          <label style="display:flex;align-items:center;gap:.45rem;margin:.25rem 0;font-weight:normal;color:var(--text)">
+            <input type="checkbox" name="forn_${f.id}" ${fornAss.has(f.id) ? 'checked' : ''} style="width:auto;margin:0">
+            ${esc(f.nome)}
+          </label>
+        `).join('')}
+      </div>
+    ` : ''}
     ${storico.length ? `<label>Storico prezzi</label><div class="muted">${storico.map(s => `${fmtDate(s.dal)}: ${fmtEur(s.prezzo)}`).join('<br>')}</div>` : ''}`,
     d => {
       const prezzo = parseNum(d.prezzo);
       const nome = d.nome.trim();
       if (!nome) return false;
       if (!(prezzo >= 0)) { toast('Prezzo non valido'); return false; }
+      const fornitoriIds = Object.keys(d).filter(k => k.startsWith('forn_')).map(k => k.slice(5));
       if (!m) {
-        S.merci.push({ id: uid(), nome, prezzo, storico: [{ dal: today(), prezzo }] });
+        S.merci.push({ id: uid(), nome, prezzo, fornitoriIds, storico: [{ dal: today(), prezzo }] });
       } else {
         m.nome = nome;
+        m.fornitoriIds = fornitoriIds;
         if (prezzo !== m.prezzo) {
           cambiaPrezzoListino(m, prezzo);
           const aperti = S.ritiri.filter(r => !r.chiuso && r.righe[m.id] && r.righe[m.id].prezzo !== prezzo);
@@ -1923,16 +1959,38 @@ function formFornitore(f) {
     <label>Telefono</label>
     <input name="telefono" type="tel" value="${esc(f?.telefono)}">
     <label>Email</label>
-    <input name="email" type="email" value="${esc(f?.email)}">`,
+    <input name="email" type="email" value="${esc(f?.email)}">
+    ${S.merci.length ? `
+      <label style="margin-top:.6rem">Articoli associati a questo fornitore</label>
+      <div style="max-height:150px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:.4rem .6rem;margin-bottom:.4rem">
+        ${[...S.merci].sort((a, b) => a.nome.localeCompare(b.nome)).map(m => `
+          <label style="display:flex;align-items:center;gap:.45rem;margin:.25rem 0;font-weight:normal;color:var(--text)">
+            <input type="checkbox" name="merce_${m.id}" ${f && m.fornitoriIds?.includes(f.id) ? 'checked' : ''} style="width:auto;margin:0">
+            ${esc(m.nome)} <span class="muted" style="font-size:.8rem">(${fmtEur(m.prezzo)}/kg)</span>
+          </label>
+        `).join('')}
+      </div>
+    ` : ''}`,
     d => {
       const dati = { nome: d.nome.trim(), indirizzo: d.indirizzo.trim(), piva: d.piva.trim(), telefono: d.telefono.trim(), email: d.email.trim() };
       if (!dati.nome) return false;
+      let fid = f?.id;
       if (f) {
         Object.assign(f, dati);
         S.ritiri.filter(r => r.fornitoreId === f.id && !r.chiuso).forEach(r => { r.fornitoreSnap = { ...f }; });
         S.generali.filter(g => g.fornitoreId === f.id && !g.chiusa).forEach(g => { g.fornitoreSnap = { ...f }; });
       } else {
-        S.fornitori.push({ id: uid(), ...dati });
+        fid = uid();
+        S.fornitori.push({ id: fid, ...dati });
+      }
+      const scelteMerci = new Set(Object.keys(d).filter(k => k.startsWith('merce_')).map(k => k.slice(6)));
+      for (const m of S.merci) {
+        m.fornitoriIds = m.fornitoriIds || [];
+        if (scelteMerci.has(m.id)) {
+          if (!m.fornitoriIds.includes(fid)) m.fornitoriIds.push(fid);
+        } else if (f) {
+          m.fornitoriIds = m.fornitoriIds.filter(id => id !== fid);
+        }
       }
       save(); render();
     }, {
@@ -3436,6 +3494,7 @@ function mostraAnteprimaImportazione(fatture) {
               id: uid(),
               nome: riga.nome,
               prezzo: riga.prezzo,
+              fornitoriIds: [fornId],
               storico: [{ dal: dataR, prezzo: riga.prezzo }]
             };
             S.merci.push(nuovaM);
@@ -3443,6 +3502,9 @@ function mostraAnteprimaImportazione(fatture) {
           }
         }
         const mObj = getMerce(mId);
+        if (mObj && mObj.fornitoriIds?.length && !mObj.fornitoriIds.includes(fornId)) {
+          mObj.fornitoriIds.push(fornId);
+        }
         r.righe[mId] = { nome: mObj?.nome || riga.nome, prezzo: riga.prezzo };
         r.pesate.push({ id: uid(), merceId: mId, peso: riga.kg, ora: '' });
       });
