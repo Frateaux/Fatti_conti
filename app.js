@@ -623,9 +623,67 @@ function sbloccaApp() {
 
 /* ---------------- Navigazione ---------------- */
 
-const nav = { tab: 'ritiri', stack: [], filtroForn: '' };
+const nav = { tab: 'ritiri', stack: [], filtroForn: '', filtroPeriodo: 'tutto', filtroDal: '', filtroAl: '' };
 let selMerce = null;
 let mostraTutteMerci = false;
+
+function intervalloFiltroLista() {
+  if (nav.filtroPeriodo === 'tutto') return null;
+  if (nav.filtroPeriodo === 'custom') {
+    const y = new Date().getFullYear();
+    return { dal: nav.filtroDal || `${y}-01-01`, al: nav.filtroAl || today() };
+  }
+  return calcolaIntervalloStats(nav.filtroPeriodo);
+}
+
+function renderBarraFiltri() {
+  const attivo = nav.filtroForn || nav.filtroPeriodo !== 'tutto';
+  const inv = nav.filtroPeriodo === 'custom' ? intervalloFiltroLista() : null;
+  return `<div class="card" style="padding:.6rem .75rem;margin-bottom:.75rem">
+    <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+      ${S.fornitori.length ? `
+        <select id="filtro" style="flex:1;min-width:140px;margin:0">
+          <option value="">Tutti i fornitori</option>
+          ${[...S.fornitori].sort((a, b) => a.nome.localeCompare(b.nome)).map(f => `<option value="${f.id}" ${f.id === nav.filtroForn ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
+        </select>
+      ` : ''}
+      <select id="filtroPeriodo" style="flex:1;min-width:130px;margin:0">
+        <option value="tutto" ${nav.filtroPeriodo === 'tutto' ? 'selected' : ''}>Tutti i periodi</option>
+        <option value="mese_corrente" ${nav.filtroPeriodo === 'mese_corrente' ? 'selected' : ''}>Questo mese</option>
+        <option value="mese_scorso" ${nav.filtroPeriodo === 'mese_scorso' ? 'selected' : ''}>Mese scorso</option>
+        <option value="anno_corrente" ${nav.filtroPeriodo === 'anno_corrente' ? 'selected' : ''}>Anno in corso</option>
+        <option value="custom" ${nav.filtroPeriodo === 'custom' ? 'selected' : ''}>Periodo personalizzato…</option>
+      </select>
+    </div>
+    ${nav.filtroPeriodo === 'custom' ? `
+      <div style="display:flex;gap:.5rem;margin-top:.5rem">
+        <div style="flex:1"><label style="margin:0;font-size:.75rem">Dal</label><input type="date" id="filtroDal" value="${esc(inv.dal)}" style="margin:0"></div>
+        <div style="flex:1"><label style="margin:0;font-size:.75rem">Al</label><input type="date" id="filtroAl" value="${esc(inv.al)}" style="margin:0"></div>
+      </div>
+    ` : ''}
+    ${attivo ? `<div style="text-align:right;margin-top:.35rem"><button type="button" class="btn small" id="btnResetFiltri" style="padding:.15rem .5rem;font-size:.75rem">Azzera filtri</button></div>` : ''}
+  </div>`;
+}
+
+function bindBarraFiltri() {
+  $('#filtro')?.addEventListener('change', e => { nav.filtroForn = e.target.value; render(); });
+  $('#filtroPeriodo')?.addEventListener('change', e => {
+    nav.filtroPeriodo = e.target.value;
+    if (nav.filtroPeriodo === 'custom' && !nav.filtroDal) {
+      const d = new Date();
+      nav.filtroDal = `${d.getFullYear()}-01-01`;
+      nav.filtroAl = today();
+    }
+    render();
+  });
+  $('#filtroDal')?.addEventListener('change', e => { nav.filtroDal = e.target.value; render(); });
+  $('#filtroAl')?.addEventListener('change', e => { nav.filtroAl = e.target.value; render(); });
+  $('#btnResetFiltri')?.addEventListener('click', () => {
+    nav.filtroForn = '';
+    nav.filtroPeriodo = 'tutto';
+    render();
+  });
+}
 
 function merciPerFornitore(fornitoreId) {
   return S.merci.filter(m => !m.fornitoriIds?.length || m.fornitoriIds.includes(fornitoreId));
@@ -685,16 +743,15 @@ function viewRitiri(v) {
   setTitle('Ritiri');
   let list = [...S.ritiri].sort((a, b) => b.data.localeCompare(a.data) || b.creato - a.creato);
   if (nav.filtroForn) list = list.filter(r => r.fornitoreId === nav.filtroForn);
+  const inv = intervalloFiltroLista();
+  if (inv) list = list.filter(r => (!inv.dal || r.data >= inv.dal) && (!inv.al || r.data <= inv.al));
 
   let h = '';
   if (!S.azienda.ragioneSociale) {
     h += `<div class="card"><b>Benvenuto!</b><p class="muted">Per iniziare:<br>1. imposta la tua <b>ragione sociale</b> in Impostazioni<br>2. aggiungi i tuoi <b>fornitori</b><br>3. aggiungi le <b>merci</b> con il prezzo al kg<br>4. crea un nuovo ritiro con il tasto <b>+</b></p></div>`;
   }
-  if (S.fornitori.length > 1) {
-    h += `<select id="filtro" style="margin-bottom:.75rem">
-      <option value="">Tutti i fornitori</option>
-      ${S.fornitori.map(f => `<option value="${f.id}" ${f.id === nav.filtroForn ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
-    </select>`;
+  if (S.ritiri.length || S.fornitori.length) {
+    h += renderBarraFiltri();
   }
   h += `<div style="margin-bottom:.75rem">
     <button class="btn block" id="btnImportaFattura">&#128229; Importa Fattura (PDF / XML)</button>
@@ -725,7 +782,7 @@ function viewRitiri(v) {
   h += `<button class="fab" id="nuovo" aria-label="Nuovo ritiro">+</button>`;
   v.innerHTML = h;
 
-  $('#filtro')?.addEventListener('change', e => { nav.filtroForn = e.target.value; render(); });
+  bindBarraFiltri();
   $('#btnImportaFattura')?.addEventListener('click', () => $('#inpImportFattura').click());
   $('#inpImportFattura')?.addEventListener('change', e => {
     if (e.target.files?.length) importaFileFatture([...e.target.files]);
@@ -1101,13 +1158,25 @@ function modificaPesata(r, pid) {
 
 function viewConti(v) {
   setTitle('Conti fornitori');
-  const aperte = S.generali.filter(g => !g.chiusa)
+  const inv = intervalloFiltroLista();
+  const inPeriodo = d => !inv || ((!inv.dal || d >= inv.dal) && (!inv.al || d <= inv.al));
+
+  let aperte = S.generali.filter(g => !g.chiusa)
     .sort((a, b) => fornitoreDi(a).nome.localeCompare(fornitoreDi(b).nome));
   let chiuse = S.generali.filter(g => g.chiusa)
     .sort((a, b) => b.saldo.data.localeCompare(a.saldo.data) || b.numero - a.numero);
-  if (nav.filtroForn) chiuse = chiuse.filter(g => g.fornitoreId === nav.filtroForn);
 
-  let h = `<h3 class="sez">Fatture generali aperte</h3>`;
+  if (nav.filtroForn) {
+    aperte = aperte.filter(g => g.fornitoreId === nav.filtroForn);
+    chiuse = chiuse.filter(g => g.fornitoreId === nav.filtroForn);
+  }
+  if (inv) {
+    aperte = aperte.filter(g => inPeriodo(g.creata) || ritiriDi(g).some(r => inPeriodo(r.data)));
+    chiuse = chiuse.filter(g => inPeriodo(g.saldo?.data || g.creata));
+  }
+
+  let h = (S.generali.length || S.fornitori.length) ? renderBarraFiltri() : '';
+  h += `<h3 class="sez">Fatture generali aperte</h3>`;
   if (!aperte.length) {
     h += `<div class="empty">Nessun conto aperto.<br>Si apre da solo quando crei una pro forma.</div>`;
   } else {
@@ -1128,12 +1197,6 @@ function viewConti(v) {
   }
 
   h += `<h3 class="sez">Fatture generali saldate</h3>`;
-  if (S.fornitori.length > 1) {
-    h += `<select id="filtro" style="margin-bottom:.75rem">
-      <option value="">Tutti i fornitori</option>
-      ${S.fornitori.map(f => `<option value="${f.id}" ${f.id === nav.filtroForn ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
-    </select>`;
-  }
   if (!chiuse.length) h += `<div class="muted" style="text-align:center">Nessuna fattura generale saldata.</div>`;
   h += chiuse.map(g => {
     const c = calcolaGenerale(g);
@@ -1150,7 +1213,7 @@ function viewConti(v) {
   h += `<button class="fab" id="nuovoConto" aria-label="Apri conto fornitore">+</button>`;
   v.innerHTML = h;
 
-  $('#filtro')?.addEventListener('change', e => { nav.filtroForn = e.target.value; render(); });
+  bindBarraFiltri();
   $$('[data-g]', v).forEach(el => el.addEventListener('click', () => apriGenerale(el.dataset.g)));
   $('#nuovoConto').addEventListener('click', () => {
     if (!S.fornitori.length) { toast('Prima aggiungi almeno un fornitore'); return vaiTab('fornitori'); }
