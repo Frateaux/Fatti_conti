@@ -1497,8 +1497,12 @@ const statsState = {
   periodo: 'mese_corrente',
   dal: '',
   al: '',
-  fornitoreId: ''
+  fornitoreId: '',
+  merceId: '',
+  metricaGrafico: 'kg' // 'kg' | 'speso'
 };
+
+const CHART_COLORS = ['#b7791f', '#2f855a', '#2b6cb0', '#c05621', '#805ad5', '#d69e2e', '#718096'];
 
 const NOMI_MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
 function fmtMeseAnno(ym) {
@@ -1549,7 +1553,7 @@ function calcolaIntervalloStats(periodo) {
   return { dal: '1970-01-01', al: '2099-12-31', etichetta: 'Tutto lo storico' };
 }
 
-function calcolaStatistiche(dal, al, fornitoreId) {
+function calcolaStatistiche(dal, al, fornitoreId, merceId = '') {
   const ritiriPeriodo = S.ritiri.filter(r => (!dal || r.data >= dal) && (!al || r.data <= al));
 
   let periodoSpeso = 0, periodoKg = 0, periodoColli = 0;
@@ -1562,18 +1566,32 @@ function calcolaStatistiche(dal, al, fornitoreId) {
   periodoSpeso = round2(periodoSpeso);
   periodoKg = round3(periodoKg);
 
-  const ritiriTarget = fornitoreId ? ritiriPeriodo.filter(r => r.fornitoreId === fornitoreId) : ritiriPeriodo;
+  const ritiriForn = fornitoreId ? ritiriPeriodo.filter(r => r.fornitoreId === fornitoreId) : ritiriPeriodo;
 
-  let totSpeso = 0, totKg = 0, totColli = 0;
+  let totSpeso = 0, totKg = 0, totColli = 0, ritiriCount = 0;
   const perFornitore = new Map();
   const perMerce = new Map();
   const perMese = new Map();
 
-  for (const r of ritiriTarget) {
+  for (const r of ritiriForn) {
     const c = calcola(r);
-    totSpeso += c.totale;
-    totKg += c.kg;
-    totColli += c.colli;
+    const righeTarget = merceId ? c.righe.filter(riga => riga.merceId === merceId) : c.righe;
+    if (merceId && !righeTarget.length) continue;
+
+    ritiriCount++;
+    const rSpeso = merceId
+      ? round2(righeTarget.reduce((s, x) => s + x.importo, 0))
+      : c.totale;
+    const rKg = merceId
+      ? round3(righeTarget.reduce((s, x) => s + x.kg, 0))
+      : c.kg;
+    const rColli = merceId
+      ? righeTarget.reduce((s, x) => s + x.pesate.length, 0)
+      : c.colli;
+
+    totSpeso += rSpeso;
+    totKg += rKg;
+    totColli += rColli;
 
     const fid = r.fornitoreId || 'anonimo';
     if (!perFornitore.has(fid)) {
@@ -1591,11 +1609,23 @@ function calcolaStatistiche(dal, al, fornitoreId) {
     }
     const fData = perFornitore.get(fid);
     fData.ritiriCount++;
-    fData.colli += c.colli;
-    fData.kg += c.kg;
-    fData.speso += c.totale;
+    fData.colli += rColli;
+    fData.kg += rKg;
+    fData.speso += rSpeso;
 
-    for (const riga of c.righe) {
+    const ym = (r.data || '').slice(0, 7);
+    if (ym && !perMese.has(ym)) {
+      perMese.set(ym, { ym, ritiriCount: 0, colli: 0, kg: 0, speso: 0, merci: new Map() });
+    }
+    const ymData = ym ? perMese.get(ym) : null;
+    if (ymData) {
+      ymData.ritiriCount++;
+      ymData.colli += rColli;
+      ymData.kg += rKg;
+      ymData.speso += rSpeso;
+    }
+
+    for (const riga of righeTarget) {
       if (!perMerce.has(riga.merceId)) {
         perMerce.set(riga.merceId, {
           id: riga.merceId,
@@ -1625,18 +1655,16 @@ function calcolaStatistiche(dal, al, fornitoreId) {
       fm.colli += riga.pesate.length;
       fm.kg += riga.kg;
       fm.speso += riga.importo;
-    }
 
-    const ym = (r.data || '').slice(0, 7);
-    if (ym) {
-      if (!perMese.has(ym)) {
-        perMese.set(ym, { ym, ritiriCount: 0, colli: 0, kg: 0, speso: 0 });
+      if (ymData) {
+        if (!ymData.merci.has(riga.merceId)) {
+          ymData.merci.set(riga.merceId, { id: riga.merceId, nome: riga.nome, kg: 0, speso: 0, colli: 0 });
+        }
+        const ymm = ymData.merci.get(riga.merceId);
+        ymm.kg += riga.kg;
+        ymm.speso += riga.importo;
+        ymm.colli += riga.pesate.length;
       }
-      const ymData = perMese.get(ym);
-      ymData.ritiriCount++;
-      ymData.colli += c.colli;
-      ymData.kg += c.kg;
-      ymData.speso += c.totale;
     }
   }
 
@@ -1675,13 +1703,19 @@ function calcolaStatistiche(dal, al, fornitoreId) {
     m.kg = round3(m.kg);
     m.speso = round2(m.speso);
     m.prezzoMedio = m.kg > 0 ? round2(m.speso / m.kg) : 0;
+    m.listaMerci = [...m.merci.values()].map(mm => {
+      mm.kg = round3(mm.kg);
+      mm.speso = round2(mm.speso);
+      return mm;
+    }).sort((a, b) => b.kg - a.kg);
+    m.topMerce = m.listaMerci[0] || null;
     return m;
   }).sort((a, b) => a.ym.localeCompare(b.ym));
 
   const prezzoMedioGenerale = totKg > 0 ? round2(totSpeso / totKg) : 0;
 
   return {
-    ritiriCount: ritiriTarget.length,
+    ritiriCount,
     totSpeso,
     totKg,
     totColli,
@@ -1695,18 +1729,103 @@ function calcolaStatistiche(dal, al, fornitoreId) {
   };
 }
 
+function renderGraficoMensile(st) {
+  if (!st.mesi.length) return '';
+  const metrica = statsState.metricaGrafico === 'speso' ? 'speso' : 'kg';
+  const topMerci = st.merci.slice(0, 6);
+  const topIds = new Set(topMerci.map(m => m.id));
+  const serie = topMerci.map((m, i) => ({
+    id: m.id,
+    nome: m.nome,
+    color: CHART_COLORS[i % CHART_COLORS.length]
+  }));
+  if (st.merci.length > 6) {
+    serie.push({ id: '__altre__', nome: 'Altre merci', color: CHART_COLORS[6] });
+  }
+
+  const maxVal = Math.max(1, ...st.mesi.map(m => (metrica === 'speso' ? m.speso : m.kg)));
+  const mesiBrevi = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+
+  let h = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.4rem;margin:.4rem 0 .6rem">
+    <span class="muted" style="font-size:.82rem">Turnover mensile per merce:</span>
+    <div style="display:inline-flex;gap:.25rem">
+      <button type="button" class="btn small ${metrica === 'kg' ? 'primary' : ''}" data-metrica="kg" style="padding:.2rem .55rem;font-size:.78rem">Peso (kg)</button>
+      <button type="button" class="btn small ${metrica === 'speso' ? 'primary' : ''}" data-metrica="speso" style="padding:.2rem .55rem;font-size:.78rem">Spesa (€)</button>
+    </div>
+  </div>`;
+
+  h += `<div style="overflow-x:auto;padding-bottom:.25rem">
+    <div style="display:flex;align-items:flex-end;gap:8px;min-width:${Math.max(260, st.mesi.length * 46)}px;height:155px;padding:18px 4px 4px;border-bottom:1px solid var(--border);background:linear-gradient(to top, rgba(0,0,0,0.02) 1px, transparent 1px);background-size:100% 34px">`;
+
+  st.mesi.forEach(m => {
+    const valTot = metrica === 'speso' ? m.speso : m.kg;
+    const hPct = Math.max(2, Math.round((valTot / maxVal) * 100));
+    const [yy, mm] = m.ym.split('-');
+    const lblMese = `${mesiBrevi[Number(mm) - 1] || mm} '${yy.slice(2)}`;
+    const lblVal = metrica === 'speso' ? `${Math.round(valTot)}€` : `${Math.round(valTot)}kg`;
+
+    // Calcola segmenti per merce
+    let segs = [];
+    let altreVal = 0;
+    for (const mmItem of m.listaMerci) {
+      const v = metrica === 'speso' ? mmItem.speso : mmItem.kg;
+      if (topIds.has(mmItem.id)) {
+        const sIdx = serie.findIndex(s => s.id === mmItem.id);
+        segs.push({ nome: mmItem.nome, val: v, color: serie[sIdx].color });
+      } else {
+        altreVal += v;
+      }
+    }
+    if (altreVal > 0) segs.push({ nome: 'Altre merci', val: altreVal, color: CHART_COLORS[6] });
+
+    const sumSeg = segs.reduce((s, x) => s + x.val, 0) || valTot || 1;
+    h += `<div style="flex:1;min-width:34px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end">
+      <div style="font-size:.68rem;color:var(--muted);margin-bottom:2px;white-space:nowrap">${lblVal}</div>
+      <div style="width:100%;max-width:32px;height:${hPct}%;display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0;overflow:hidden;background:#eee" title="${esc(fmtMeseAnno(m.ym))}: ${metrica === 'speso' ? fmtEur(valTot) : fmtKg(valTot) + ' kg'}">
+        ${segs.map(seg => {
+          const segPct = (seg.val / sumSeg) * 100;
+          return `<div style="height:${segPct}%;background:${seg.color};width:100%" title="${esc(seg.nome)}: ${metrica === 'speso' ? fmtEur(seg.val) : fmtKg(seg.val) + ' kg'}"></div>`;
+        }).join('')}
+      </div>
+    </div>`;
+  });
+
+  h += `</div><div style="display:flex;gap:8px;min-width:${Math.max(260, st.mesi.length * 46)}px;padding:4px 4px 0">`;
+  st.mesi.forEach(m => {
+    const [yy, mm] = m.ym.split('-');
+    const lblMese = `${mesiBrevi[Number(mm) - 1] || mm} '${yy.slice(2)}`;
+    h += `<div style="flex:1;min-width:34px;text-align:center;font-size:.7rem;color:var(--muted)">${lblMese}</div>`;
+  });
+  h += `</div></div>`;
+
+  // Legenda colori
+  if (serie.length) {
+    h += `<div style="display:flex;flex-wrap:wrap;gap:.45rem .8rem;margin-top:.6rem;font-size:.76rem;color:var(--muted)">
+      ${serie.map(s => `<span style="display:inline-flex;align-items:center;gap:.3rem">
+        <span style="width:10px;height:10px;border-radius:2px;background:${s.color};display:inline-block"></span>
+        ${esc(s.nome)}
+      </span>`).join('')}
+    </div>`;
+  }
+  return h;
+}
+
 function viewStats(v) {
   setTitle('Report & Statistiche');
   const intervallo = calcolaIntervalloStats(statsState.periodo);
-  const st = calcolaStatistiche(intervallo.dal, intervallo.al, statsState.fornitoreId);
+  const st = calcolaStatistiche(intervallo.dal, intervallo.al, statsState.fornitoreId, statsState.merceId);
   const fornitoreSelezionato = statsState.fornitoreId ? S.fornitori.find(f => f.id === statsState.fornitoreId) : null;
+  const merceSelezionata = statsState.merceId ? getMerce(statsState.merceId) : null;
+  const merciDisponibili = fornitoreSelezionato
+    ? S.merci.filter(m => !m.fornitoriIds?.length || m.fornitoriIds.includes(fornitoreSelezionato.id) || m.id === statsState.merceId)
+    : S.merci;
 
   let h = '';
 
-  // Filtri periodo e fornitore
+  // Filtri periodo, fornitore e merce
   h += `<div class="card">
     <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:flex-end">
-      <div style="flex:1;min-width:140px">
+      <div style="flex:1;min-width:130px">
         <label>Periodo</label>
         <select id="selPeriodoStats">
           <option value="mese_corrente" ${statsState.periodo === 'mese_corrente' ? 'selected' : ''}>Questo mese</option>
@@ -1716,11 +1835,18 @@ function viewStats(v) {
           <option value="custom" ${statsState.periodo === 'custom' ? 'selected' : ''}>Personalizzato…</option>
         </select>
       </div>
-      <div style="flex:1;min-width:160px">
+      <div style="flex:1;min-width:140px">
         <label>Filtra Fornitore</label>
         <select id="selFornitoreStats">
           <option value="">Tutti i fornitori</option>
-          ${S.fornitori.map(f => `<option value="${f.id}" ${statsState.fornitoreId === f.id ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
+          ${[...S.fornitori].sort((a, b) => a.nome.localeCompare(b.nome)).map(f => `<option value="${f.id}" ${statsState.fornitoreId === f.id ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
+        </select>
+      </div>
+      <div style="flex:1;min-width:140px">
+        <label>Filtra Merce</label>
+        <select id="selMerceStats">
+          <option value="">Tutte le merci</option>
+          ${[...merciDisponibili].sort((a, b) => a.nome.localeCompare(b.nome)).map(m => `<option value="${m.id}" ${statsState.merceId === m.id ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}
         </select>
       </div>
     </div>`;
@@ -1730,6 +1856,9 @@ function viewStats(v) {
       <div style="flex:1"><label>Dal</label><input type="date" id="inpDalStats" value="${esc(intervallo.dal)}"></div>
       <div style="flex:1"><label>Al</label><input type="date" id="inpAlStats" value="${esc(intervallo.al)}"></div>
     </div>`;
+  }
+  if (statsState.fornitoreId || statsState.merceId) {
+    h += `<div style="text-align:right;margin-top:.5rem"><button type="button" class="btn small" id="btnResetStats">Mostra tutti (azzera filtri)</button></div>`;
   }
   h += `</div>`;
 
@@ -1753,14 +1882,14 @@ function viewStats(v) {
     <div class="kpi-card">
       <div class="kpi-label">Periodo</div>
       <div class="kpi-val" style="font-size:1.05rem;padding-top:.15rem">${esc(intervallo.etichetta)}</div>
-      <div class="kpi-sub">${fornitoreSelezionato ? esc(fornitoreSelezionato.nome) : 'Tutti i fornitori'}</div>
+      <div class="kpi-sub">${fornitoreSelezionato ? esc(fornitoreSelezionato.nome) : 'Tutti i fornitori'}${merceSelezionata ? ' · ' + esc(merceSelezionata.nome) : ''}</div>
     </div>
   </div>`;
 
   if (!st.ritiriCount) {
-    h += `<div class="empty">Nessun ritiro registrato per questo periodo e filtro.<br>Seleziona un periodo differente o rimuovi il filtro fornitore.</div>`;
+    h += `<div class="empty">Nessun ritiro registrato per questo periodo e filtro.<br>Seleziona un periodo differente o rimuovi i filtri.</div>`;
     v.innerHTML = h;
-    bindStatsEvents(v, intervallo, st, fornitoreSelezionato);
+    bindStatsEvents(v, intervallo, st, fornitoreSelezionato, merceSelezionata);
     return;
   }
 
@@ -1768,10 +1897,10 @@ function viewStats(v) {
   if (!fornitoreSelezionato) {
     h += `<div class="card">
       <h2>&#128666; Quadro Fornitori (${st.fornitori.length})</h2>
-      <p class="muted" style="margin-bottom:.8rem">Totale pagato, quantità di merce ritirata e quota percentuale sul totale:</p>`;
+      <p class="muted" style="margin-bottom:.8rem">Totale pagato, quantità di merce ritirata e quota percentuale sul totale (tocca un fornitore per filtrarlo):</p>`;
 
     st.fornitori.forEach(f => {
-      h += `<div class="stat-item">
+      h += `<div class="stat-item" data-stat-forn="${f.id}" style="cursor:pointer">
         <div class="stat-item-header">
           <span>${esc(f.nome)}</span>
           <span style="color:var(--primary-dark)">${fmtEur(f.speso)} <span style="font-size:.8rem;color:var(--muted)">(${f.percSpeso}%)</span></span>
@@ -1794,7 +1923,7 @@ function viewStats(v) {
     const fData = st.fornitori[0];
     h += `<div class="card">
       <h2>&#128666; Dettaglio Fornitore: ${esc(fornitoreSelezionato.nome)}</h2>
-      <div style="background:var(--bg);padding:.7rem;border-radius:8px;margin-bottom:.8rem;font-size:.85rem">
+      <div style="background:var(--bg);padding:.7rem;border-radius:8px;margin-bottom:.2rem;font-size:.85rem">
         <b>Incidenza su spesa globale periodo:</b> ${fData ? fData.percSuPeriodoTotale : 0}% (${fmtEur(st.totSpeso)} su ${fmtEur(st.periodoSpeso)})<br>
         <b>Incidenza su peso globale periodo:</b> ${st.periodoKg > 0 ? round2((st.totKg / st.periodoKg) * 100) : 0}% (${fmtKg(st.totKg)} kg su ${fmtKg(st.periodoKg)} kg)
       </div>
@@ -1804,10 +1933,10 @@ function viewStats(v) {
   // 2. Quadro Merci / Formaggi
   h += `<div class="card">
     <h2>&#129472; ${fornitoreSelezionato ? 'Merci ritirate dal fornitore' : 'Ripartizione per Tipo di Merce'} (${st.merci.length})</h2>
-    <p class="muted" style="margin-bottom:.8rem">Quantità ritirata per tipo di formaggio e incidenza sul totale:</p>`;
+    <p class="muted" style="margin-bottom:.8rem">Quantità ritirata per articolo e incidenza sul totale (tocca una merce per vedere il suo andamento):</p>`;
 
   st.merci.forEach(m => {
-    h += `<div class="stat-item">
+    h += `<div class="stat-item" data-stat-merce="${m.id}" style="cursor:pointer">
       <div class="stat-item-header">
         <span>${esc(m.nome)}</span>
         <span style="color:var(--primary-dark)">${fmtKg(m.kg)} kg <span style="font-size:.8rem;color:var(--muted)">(${m.percKg}%)</span></span>
@@ -1821,16 +1950,16 @@ function viewStats(v) {
   });
   h += `</div>`;
 
-  // 3. Andamento Mensile (se > 1 mese)
-  if (st.mesi.length > 1) {
+  // 3. Grafico & Andamento Mensile
+  if (st.mesi.length) {
     h += `<div class="card">
-      <h2>&#128197; Andamento Mensile</h2>
-      <table class="table" style="margin-top:.5rem">
+      <h2>&#128200; Grafico &amp; Andamento Mensile</h2>
+      ${renderGraficoMensile(st)}
+      <table class="table" style="margin-top:.8rem">
         <thead>
           <tr>
             <th>Mese</th>
-            <th style="text-align:right">Ritiri</th>
-            <th style="text-align:right">Colli</th>
+            <th>Merce principale</th>
             <th style="text-align:right">Kg</th>
             <th style="text-align:right">Spesa</th>
           </tr>
@@ -1838,9 +1967,8 @@ function viewStats(v) {
         <tbody>
           ${st.mesi.map(m => `
             <tr>
-              <td><b>${esc(fmtMeseAnno(m.ym))}</b></td>
-              <td style="text-align:right">${m.ritiriCount}</td>
-              <td style="text-align:right">${m.colli}</td>
+              <td><b>${esc(fmtMeseAnno(m.ym))}</b><div class="muted" style="font-size:.72rem">${m.ritiriCount} ritiri · ${m.colli} colli</div></td>
+              <td style="font-size:.8rem">${m.topMerce ? `${esc(m.topMerce.nome)}<div class="muted" style="font-size:.72rem">${fmtKg(m.topMerce.kg)} kg</div>` : '–'}</td>
               <td style="text-align:right">${fmtKg(m.kg)}</td>
               <td style="text-align:right"><b>${fmtEur(m.speso)}</b></td>
             </tr>
@@ -1862,10 +1990,10 @@ function viewStats(v) {
   </div>`;
 
   v.innerHTML = h;
-  bindStatsEvents(v, intervallo, st, fornitoreSelezionato);
+  bindStatsEvents(v, intervallo, st, fornitoreSelezionato, merceSelezionata);
 }
 
-function bindStatsEvents(v, intervallo, st, fornitoreSelezionato) {
+function bindStatsEvents(v, intervallo, st, fornitoreSelezionato, merceSelezionata) {
   $('#selPeriodoStats')?.addEventListener('change', e => {
     statsState.periodo = e.target.value;
     if (statsState.periodo === 'custom') {
@@ -1881,6 +2009,32 @@ function bindStatsEvents(v, intervallo, st, fornitoreSelezionato) {
     render();
   });
 
+  $('#selMerceStats')?.addEventListener('change', e => {
+    statsState.merceId = e.target.value;
+    render();
+  });
+
+  $('#btnResetStats')?.addEventListener('click', () => {
+    statsState.fornitoreId = '';
+    statsState.merceId = '';
+    render();
+  });
+
+  $$('[data-metrica]', v).forEach(btn => btn.addEventListener('click', () => {
+    statsState.metricaGrafico = btn.dataset.metrica;
+    render();
+  }));
+
+  $$('[data-stat-forn]', v).forEach(el => el.addEventListener('click', () => {
+    statsState.fornitoreId = el.dataset.statForn;
+    render();
+  }));
+
+  $$('[data-stat-merce]', v).forEach(el => el.addEventListener('click', () => {
+    statsState.merceId = statsState.merceId === el.dataset.statMerce ? '' : el.dataset.statMerce;
+    render();
+  }));
+
   $('#inpDalStats')?.addEventListener('change', e => {
     statsState.dal = e.target.value;
     render();
@@ -1892,18 +2046,18 @@ function bindStatsEvents(v, intervallo, st, fornitoreSelezionato) {
   });
 
   $('#btnScaricaReport')?.addEventListener('click', () => {
-    const { doc, nome } = creaPdfReport(intervallo, st, fornitoreSelezionato);
+    const { doc, nome } = creaPdfReport(intervallo, st, fornitoreSelezionato, merceSelezionata);
     doc.save(nome);
   });
 
   $('#btnCondividiReport')?.addEventListener('click', async () => {
-    const { doc, nome } = creaPdfReport(intervallo, st, fornitoreSelezionato);
+    const { doc, nome } = creaPdfReport(intervallo, st, fornitoreSelezionato, merceSelezionata);
     const ok = await condividiFile(doc.output('blob'), nome, 'application/pdf');
     if (ok === true) toast('Report condiviso');
   });
 
   $('#btnAnteprimaReport')?.addEventListener('click', () => {
-    const { doc } = creaPdfReport(intervallo, st, fornitoreSelezionato);
+    const { doc } = creaPdfReport(intervallo, st, fornitoreSelezionato, merceSelezionata);
     window.open(doc.output('bloburl'), '_blank');
   });
 }
@@ -2801,7 +2955,7 @@ function pdfIntestazioneReport(doc, titolo, righeDx, fornitore) {
   return y;
 }
 
-function creaPdfReport(intervallo, st, fornitoreSelezionato) {
+function creaPdfReport(intervallo, st, fornitoreSelezionato, merceSelezionata = null) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const { M, W, ORO, CREMA } = PDF;
@@ -2810,6 +2964,9 @@ function creaPdfReport(intervallo, st, fornitoreSelezionato) {
     `Periodo: ${pdfTxt(intervallo.etichetta)}`,
     `Generato il: ${fmtDate(today())} ${nowTime()}`
   ];
+  if (merceSelezionata) {
+    righeDx.unshift(`Merce: ${pdfTxt(merceSelezionata.nome)}`);
+  }
   if (fornitoreSelezionato) {
     righeDx.unshift(`Fornitore: ${pdfTxt(fornitoreSelezionato.nome)}`);
   }
