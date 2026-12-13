@@ -3821,8 +3821,16 @@ $('#syncBadge')?.addEventListener('click', () => {
 
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  const avevaController = !!navigator.serviceWorker.controller;
+  let ricaricandoSw = false;
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
     .then(reg => { if (navigator.onLine) reg.update().catch(() => {}); })
     .catch(console.warn);
-  navigator.serviceWorker.addEventListener('controllerchange', () => verificaOffline());
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    verificaOffline();
+    if (avevaController && !ricaricandoSw) {
+      ricaricandoSw = true;
+      location.reload();
+    }
+  });
 }
